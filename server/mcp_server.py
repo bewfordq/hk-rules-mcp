@@ -257,6 +257,69 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "hk_deposit_protection_eval",
+        "description": (
+            "Deterministic Hong Kong Cap. 584 Deposit Protection Scheme (DPS) per-depositor, per-bank "
+            "compensation calculator backed by Lean 4 proofs. Enforces the 1 Oct 2024 HK$800,000 limit "
+            "(vs HK$500,000 prior), multi-account aggregation, Cap. 584 s.27 joint-account equal-share "
+            "integer-cent attribution, and Schedule 1 exclusions (>60-month time deposits, structured "
+            "deposits, bearer/offshore accounts, and non-Scheme-member institutions)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "evaluation_date": {
+                    "type": "string",
+                    "description": "Evaluation date in YYYY-MM-DD (routes pre-2024-10-01 HK$500,000 vs >= 2024-10-01 HK$800,000 limit).",
+                },
+                "is_scheme_member_bank": {
+                    "type": "boolean",
+                    "description": "Whether the institution is a HK Deposit Protection Scheme member bank (default true; restricted licence banks and DTCs are false).",
+                },
+                "accounts": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "description": "List of 1..64 deposit accounts held by the depositor at the same bank.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "balance_cents": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "HKD-equivalent deposit principal + accrued interest in exact HK cents.",
+                            },
+                            "account_kind": {
+                                "type": "string",
+                                "enum": [
+                                    "savings",
+                                    "current",
+                                    "time_deposit",
+                                    "structured_deposit",
+                                    "bearer_or_offshore",
+                                ],
+                                "description": "Account product category (default 'savings').",
+                            },
+                            "term_months": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Agreed original maturity in months for time_deposit (> 60 months is excluded under Cap. 584 Schedule 1 s.1(a)).",
+                            },
+                            "joint_holders": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 50,
+                                "description": "Number of joint account holders (1..50, default 1; equal-share floor cents balance_cents // joint_holders).",
+                            },
+                        },
+                        "required": ["balance_cents"],
+                    },
+                },
+            },
+            "required": ["evaluation_date", "accounts"],
+        },
+    },
+    {
         "name": "hk_rules_manifest",
         "description": (
             "Returns active Hong Kong statutory effective-date cutoffs, verified Lean 4 theorem inventory, "
@@ -716,6 +779,43 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "fact_provenance": [fact_pin_for("facts/hk_public_holidays.json")],
         }
 
+    if name == "hk_deposit_protection_eval":
+        eval_date = _req_iso_date(arguments.get("evaluation_date"), "evaluation_date").isoformat()
+        is_member = _req_bool(arguments, "is_scheme_member_bank", default=True)
+        raw_accounts = arguments.get("accounts")
+        if not isinstance(raw_accounts, list) or not (1 <= len(raw_accounts) <= 64):
+            raise ValueError("accounts must be a non-empty list of 1..64 items.")
+        accounts: list[dict[str, Any]] = []
+        for idx, acc in enumerate(raw_accounts):
+            if not isinstance(acc, dict):
+                raise ValueError(f"accounts[{idx}] must be an object.")
+            bal = _req_int(acc, "balance_cents", min_val=0)
+            a_kind = _req_enum(
+                acc,
+                "account_kind",
+                ("savings", "current", "time_deposit", "structured_deposit", "bearer_or_offshore"),
+                default="savings",
+            )
+            t_months = _req_int(acc, "term_months", default=0, min_val=0, max_val=1200)
+            j_holders = _req_int(acc, "joint_holders", default=1, min_val=1, max_val=50)
+            accounts.append(
+                {
+                    "balance_cents": bal,
+                    "account_kind": a_kind,
+                    "term_months": t_months,
+                    "joint_holders": j_holders,
+                }
+            )
+        res = engine.eval_deposit_protection(accounts, eval_date, is_scheme_member_bank=is_member)
+        res["fact_provenance"] = [fact_pin_for("facts/cap584_dps_800k_20241001.json")]
+        if eval_date >= "2024-10-01" and res["protected_payout_cents"] > 50_000_000:
+            extra_hkd = (res["protected_payout_cents"] - 50_000_000) // 100
+            res["stale_weight_warning"] = (
+                "1 Oct 2024 Deposit Protection Scheme (Amendment) Ordinance 2024 raised the per-depositor "
+                f"per-bank limit from HK$500,000 to HK$800,000 (+HK${extra_hkd:,} protected over stale pre-Oct-2024 LLM weights)."
+            )
+        return res
+
     if name == "hk_rules_manifest":
         lock = load_lock()
         hols = load_holidays()
@@ -731,6 +831,7 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 "cap57_continuous_contract_468": "2026-01-18",
                 "cap117_stamp_duty_budget_2026": "2026-02-26",
                 "immd_qmas_12_criteria_gpt": "2024-11-01",
+                "cap584_dps_800k_limit": "2024-10-01",
             },
             "gazetted_holidays_loaded": len(hols),
             "fact_lock": lock,
