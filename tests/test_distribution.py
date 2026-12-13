@@ -84,7 +84,7 @@ def test_cli_main_defaults_to_stdio_without_flags() -> None:
 def test_wheel_and_sdist_bundle_locked_facts_and_run_outside_repo(tmp_path: Path) -> None:
     build_root = tmp_path / "build_work"
     dist_dir = tmp_path / "dist"
-    subprocess.run(
+    build_proc = subprocess.run(
         [
             sys.executable,
             "setup.py",
@@ -101,11 +101,11 @@ def test_wheel_and_sdist_bundle_locked_facts_and_run_outside_repo(tmp_path: Path
             str(dist_dir),
         ],
         cwd=str(REPO_ROOT),
-        check=True,
         capture_output=True,
         text=True,
         timeout=30,
     )
+    assert build_proc.returncode == 0, f"Wheel/sdist build failed:\n{build_proc.stderr}"
 
     # Working tree must remain completely untouched (no server/_data generated in-place)
     assert not (REPO_ROOT / "server" / "_data").exists()
