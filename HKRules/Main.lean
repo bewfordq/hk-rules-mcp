@@ -1,7 +1,7 @@
 /-
   HKRules.Main
   Native CLI interface (`lake exe hk-rules`) invoked by:
-  1. The stateless MCP / HTTP server (`hk-rules stamp|emp468|tax|nar1|visa ...`)
+  1. The stateless MCP / HTTP server (`hk-rules stamp|emp468|tax|nar1|visa|dps ...`)
   2. The static GitHub Pages & `llms.txt` emitter (`hk-rules sample-grid`)
   3. The 5-gate CI referee (`hk-rules version`)
 -/
@@ -16,6 +16,7 @@ open HKRules.Rules.Cap57.Continuous468
 open HKRules.Rules.Cap622.AnnualReturn
 open HKRules.Rules.IRD.Tax2026
 open HKRules.Rules.ImmD.TalentVisas
+open HKRules.Rules.Cap584.DepositProtection
 
 private def evalStampCli (kind : String) (cents : Nat) (dateStr : String) (extraNat : Nat) : String :=
   let d := (parseISO dateStr).getD cap117Budget2026Cutoff
@@ -231,6 +232,63 @@ private def evalVisaCli (scheme : String) (a b c d : Nat) : String :=
       ("lean_theorems", jArr [jStr "HKRules.Rules.ImmD.TalentVisas.qmas_score_bounded"])
     ]
 
+private def parseAccountKind (s : String) : AccountKind :=
+  if s == "current" then .current
+  else if s == "time_deposit" then .timeDeposit
+  else if s == "structured_deposit" then .structuredDeposit
+  else if s == "bearer_or_offshore" then .bearerOrOffshore
+  else .savings
+
+private def parseDpsAccount (tok : String) : Option AccountEntry :=
+  match tok.splitOn ":" with
+  | [balStr, kindStr, termStr, holdersStr] =>
+    match String.toNat? balStr, String.toNat? termStr, String.toNat? holdersStr with
+    | some bal, some term, some holders =>
+      some {
+        balanceCents := bal
+        kind := parseAccountKind kindStr
+        termMonths := term
+        jointHolders := holders
+      }
+    | _, _, _ => none
+  | _ => none
+
+private def evalDpsCli (memberStr : String) (dateStr : String) (spec : String) : String :=
+  let isMember := memberStr == "1"
+  let d := (parseISO dateStr).getD cap584Dps800kCutoff
+  let isPost2024 := YMD.le cap584Dps800kCutoff d
+  let trimmed := spec.trimAscii.toString
+  let parts := if trimmed.isEmpty || trimmed == "none" then [] else trimmed.splitOn ","
+  let accounts := parts.filterMap parseDpsAccount
+  let summary := evalDepositProtection isMember d accounts
+  let regime :=
+    if isPost2024 then
+      "Cap. 584 Deposit Protection Scheme (Amendment) Ordinance 2024 (HK$800,000 limit effective >= 2024-10-01)"
+    else
+      "Cap. 584 Deposit Protection Scheme Ordinance (pre-2024-10-01 HK$500,000 historical limit)"
+  jObj [
+    ("ok", jBool true),
+    ("rule_id", jStr "cap584.dps.per_bank_compensation"),
+    ("regime_applied", jStr regime),
+    ("evaluation_date", jStr d.toISO),
+    ("is_scheme_member_bank", jBool isMember),
+    ("statutory_limit_cents", jNat summary.statutoryLimitCents),
+    ("statutory_limit_hkd", jStr (formatHKD summary.statutoryLimitCents)),
+    ("total_eligible_cents", jNat summary.totalEligibleCents),
+    ("excluded_deposit_cents", jNat summary.excludedDepositCents),
+    ("protected_payout_cents", jNat summary.protectedPayoutCents),
+    ("protected_payout_hkd", jStr (formatHKD summary.protectedPayoutCents)),
+    ("uninsured_excess_cents", jNat summary.uninsuredExcessCents),
+    ("cap_binding", jBool summary.capBinding),
+    ("lean_theorems", jArr [
+      jStr "HKRules.Rules.Cap584.DepositProtection.dps_payout_le_statutory_limit",
+      jStr "HKRules.Rules.Cap584.DepositProtection.dps_payout_le_eligible_principal",
+      jStr "HKRules.Rules.Cap584.DepositProtection.dps_joint_equal_share_conservation",
+      jStr "HKRules.Rules.Cap584.DepositProtection.dps_payout_monotone_in_eligible",
+      jStr "HKRules.Rules.Cap584.DepositProtection.dps_over_60m_time_deposit_excluded"
+    ])
+  ]
+
 private def emitBoundaryGrid : String :=
   let pricesHKD : List Nat := [
     3000000, 4000000, 4200000, 4323780, 4500000, 4600000, 4935480,
@@ -270,6 +328,9 @@ def main (args : List String) : IO UInt32 := do
   | ["visa", scheme, aStr, bStr, cStr, dStr] =>
     IO.println (evalVisaCli scheme ((String.toNat? aStr).getD 0) ((String.toNat? bStr).getD 0) ((String.toNat? cStr).getD 0) ((String.toNat? dStr).getD 0))
     return 0
+  | ["dps", memberStr, dateStr, spec] =>
+    IO.println (evalDpsCli memberStr dateStr spec)
+    return 0
   | ["sample-grid"] =>
     IO.println emitBoundaryGrid
     return 0
@@ -277,5 +338,5 @@ def main (args : List String) : IO UInt32 := do
     IO.println "{\"name\": \"hk-rules-mcp\", \"version\": \"0.1.0\", \"lean\": \"4.36.0\"}"
     return 0
   | _ =>
-    IO.eprintln "Usage: hk-rules <stamp|emp468|tax|nar1|visa|sample-grid|version> ..."
+    IO.eprintln "Usage: hk-rules <stamp|emp468|tax|nar1|visa|dps|sample-grid|version> ..."
     return 1

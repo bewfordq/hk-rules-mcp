@@ -28,6 +28,13 @@
       "retrieved_date": "2026-12-13",
       "sha256": "b411d92425bf0d00f94d69335015f71d14033cf88be02a23513e731639244cb8",
       "bytes": 1065
+    },
+    {
+      "file": "facts/cap584_dps_800k_20241001.json",
+      "upstream_url": "https://www.hkma.gov.hk/eng/smart-consumers/deposits/",
+      "retrieved_date": "2026-12-13",
+      "sha256": "91bb6cfcc1c4099cb27ee2795414d5e84ac8c2b11f78825ba59c515aef69b51d",
+      "bytes": 915
     }
   ]
 }

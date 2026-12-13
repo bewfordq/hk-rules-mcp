@@ -115,3 +115,99 @@ def test_tax_nar1_visa_python_vs_lean_differential_parity() -> None:
     assert engine.eval_visa("ttps", annual_income_cents=250_000_000)["initial_stay_months"] == invoke_lean(
         ["visa", "ttps", "250000000", "0", "0", "0"]
     )["initial_stay_months"]
+
+
+def test_cap584_dps_python_vs_lean_differential_parity() -> None:
+    scenarios: list[tuple[bool, str, list[dict[str, Any]]]] = [
+        # HKMA/HKDPB personal + 2-holder joint combination exceeding HK$800,000 cap
+        (
+            True,
+            "2026-12-13",
+            [
+                {"balance_cents": 60_000_000, "account_kind": "savings", "term_months": 0, "joint_holders": 1},
+                {"balance_cents": 60_000_000, "account_kind": "current", "term_months": 0, "joint_holders": 2},
+            ],
+        ),
+        # >60m time deposit + structured deposit + bearer/offshore excluded vs <=60m time deposit protected
+        (
+            True,
+            "2024-10-01",
+            [
+                {"balance_cents": 40_000_000, "account_kind": "time_deposit", "term_months": 60, "joint_holders": 1},
+                {"balance_cents": 50_000_000, "account_kind": "time_deposit", "term_months": 61, "joint_holders": 1},
+                {"balance_cents": 30_000_000, "account_kind": "structured_deposit", "term_months": 0, "joint_holders": 1},
+                {"balance_cents": 20_000_000, "account_kind": "bearer_or_offshore", "term_months": 0, "joint_holders": 2},
+            ],
+        ),
+        # Odd-cent joint division across 3 and 7 holders (floor-cent conservation)
+        (
+            True,
+            "2026-12-13",
+            [
+                {"balance_cents": 100_000_001, "account_kind": "savings", "term_months": 0, "joint_holders": 3},
+                {"balance_cents": 100_000_003, "account_kind": "time_deposit", "term_months": 12, "joint_holders": 7},
+            ],
+        ),
+        # Non-Scheme-member institution (restricted licence bank / DTC)
+        (
+            False,
+            "2026-12-13",
+            [
+                {"balance_cents": 50_000_000, "account_kind": "savings", "term_months": 0, "joint_holders": 1},
+                {"balance_cents": 40_000_000, "account_kind": "structured_deposit", "term_months": 0, "joint_holders": 2},
+            ],
+        ),
+        (
+            False,
+            "2024-09-30",
+            [
+                {"balance_cents": 30_000_000, "account_kind": "current", "term_months": 0, "joint_holders": 1},
+            ],
+        ),
+    ]
+
+    # Boundary sweeps around HK$500,000 +/- 1 cent and HK$800,000 +/- 1 cent across pre/post 2024-10-01
+    for eval_date in ("2024-09-30", "2024-10-01", "2026-12-13"):
+        for bal in (
+            0,
+            1,
+            49_999_999,
+            50_000_000,
+            50_000_001,
+            79_999_999,
+            80_000_000,
+            80_000_001,
+        ):
+            scenarios.append(
+                (
+                    True,
+                    eval_date,
+                    [{"balance_cents": bal, "account_kind": "savings", "term_months": 0, "joint_holders": 1}],
+                )
+            )
+
+    parity_keys = (
+        "rule_id",
+        "regime_applied",
+        "evaluation_date",
+        "is_scheme_member_bank",
+        "statutory_limit_cents",
+        "statutory_limit_hkd",
+        "total_eligible_cents",
+        "excluded_deposit_cents",
+        "protected_payout_cents",
+        "protected_payout_hkd",
+        "uninsured_excess_cents",
+        "cap_binding",
+        "lean_theorems",
+    )
+
+    for is_member, eval_date, accounts in scenarios:
+        py_res = engine.eval_deposit_protection(accounts, eval_date, is_scheme_member_bank=is_member)
+        spec = ",".join(
+            f"{a['balance_cents']}:{a['account_kind']}:{a['term_months']}:{a['joint_holders']}"
+            for a in accounts
+        )
+        ln_res = invoke_lean(["dps", "1" if is_member else "0", eval_date, spec])
+        for k in parity_keys:
+            assert py_res[k] == ln_res[k], f"Mismatch on {k} for ({is_member}, {eval_date}, {accounts}): {py_res[k]} != {ln_res[k]}"

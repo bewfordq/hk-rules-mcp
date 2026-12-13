@@ -174,6 +174,84 @@
         "company_category": "private"
       },
       "expect": { "raw_42d_due_date": "2026-12-25", "effective_on_time_due_date": "2026-12-28", "is_on_time": true, "fee_cents": 10500 }
+    },
+    {
+      "id": "cap584_dps_800k_personal_plus_joint_equal_share_cap",
+      "tool": "hk_deposit_protection_eval",
+      "input": {
+        "evaluation_date": "2026-12-13",
+        "is_scheme_member_bank": true,
+        "accounts": [
+          { "balance_cents": 60000000, "account_kind": "savings", "joint_holders": 1 },
+          { "balance_cents": 60000000, "account_kind": "savings", "joint_holders": 2 }
+        ]
+      },
+      "expect": {
+        "statutory_limit_cents": 80000000,
+        "total_eligible_cents": 90000000,
+        "excluded_deposit_cents": 0,
+        "protected_payout_cents": 80000000,
+        "uninsured_excess_cents": 10000000,
+        "cap_binding": true
+      }
+    },
+    {
+      "id": "cap584_dps_schedule1_over5yr_time_and_structured_exclusions",
+      "tool": "hk_deposit_protection_eval",
+      "input": {
+        "evaluation_date": "2026-12-13",
+        "is_scheme_member_bank": true,
+        "accounts": [
+          { "balance_cents": 55000000, "account_kind": "time_deposit", "term_months": 12, "joint_holders": 1 },
+          { "balance_cents": 40000000, "account_kind": "time_deposit", "term_months": 72, "joint_holders": 1 },
+          { "balance_cents": 30000000, "account_kind": "structured_deposit", "joint_holders": 1 }
+        ]
+      },
+      "expect": {
+        "statutory_limit_cents": 80000000,
+        "total_eligible_cents": 55000000,
+        "excluded_deposit_cents": 70000000,
+        "protected_payout_cents": 55000000,
+        "uninsured_excess_cents": 0,
+        "cap_binding": false
+      }
+    },
+    {
+      "id": "cap584_dps_pre_20241001_500k_historical_limit",
+      "tool": "hk_deposit_protection_eval",
+      "input": {
+        "evaluation_date": "2024-09-30",
+        "is_scheme_member_bank": true,
+        "accounts": [
+          { "balance_cents": 75000000, "account_kind": "current", "joint_holders": 1 }
+        ]
+      },
+      "expect": {
+        "statutory_limit_cents": 50000000,
+        "total_eligible_cents": 75000000,
+        "protected_payout_cents": 50000000,
+        "uninsured_excess_cents": 25000000,
+        "cap_binding": true
+      }
+    },
+    {
+      "id": "cap584_dps_non_scheme_member_institution_zero_payout",
+      "tool": "hk_deposit_protection_eval",
+      "input": {
+        "evaluation_date": "2026-12-13",
+        "is_scheme_member_bank": false,
+        "accounts": [
+          { "balance_cents": 35000000, "account_kind": "savings", "joint_holders": 1 }
+        ]
+      },
+      "expect": {
+        "is_scheme_member_bank": false,
+        "total_eligible_cents": 0,
+        "excluded_deposit_cents": 35000000,
+        "protected_payout_cents": 0,
+        "uninsured_excess_cents": 0,
+        "cap_binding": false
+      }
     }
   ]
 }

@@ -1,0 +1,25 @@
+{
+  "dataset_id": "hkma-hkdpb-cap584-deposit-protection-800k-20241001",
+  "source_provider": "Hong Kong Monetary Authority / Hong Kong Deposit Protection Board (Cap. 584 & DPS (Amendment) Ordinance 2024)",
+  "upstream_url": "https://www.hkma.gov.hk/eng/smart-consumers/deposits/",
+  "secondary_source_url": "https://www.dps.org.hk/",
+  "retrieved_date": "2026-12-13",
+  "effective_date": "2024-10-01",
+  "statutory_limit_hkd": 800000,
+  "statutory_limit_cents": 80000000,
+  "legacy_pre_20241001_limit_hkd": 500000,
+  "legacy_pre_20241001_limit_cents": 50000000,
+  "max_protected_time_deposit_term_months": 60,
+  "joint_account_default_allocation": "equal_share_integer_floor_cents",
+  "covered_currencies": [
+    "HKD",
+    "RMB",
+    "foreign_currency"
+  ],
+  "excluded_categories": [
+    "structured_deposit",
+    "time_deposit_over_60_months",
+    "bearer_or_offshore",
+    "non_scheme_member_institution"
+  ]
+}
