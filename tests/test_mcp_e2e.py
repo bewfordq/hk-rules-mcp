@@ -91,7 +91,7 @@ def test_mcp_streamable_http_and_rest_lifecycle() -> None:
 
     list_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tools = list_resp.json()["result"]["tools"]
-    assert len(tools) == len(TOOLS) == 6
+    assert len(tools) == len(TOOLS) and len(TOOLS) >= 7
 
     call_resp = client.post(
         "/mcp",
@@ -520,3 +520,84 @@ def test_hk_2026_statutory_trap_benchmark_suite() -> None:
     perfect_report = score_responses(perfect_resps, label="hk-rules-mcp")
     assert perfect_report["passed"] == 10
     assert perfect_report["accuracy_pct"] == 100.0
+
+
+def test_cap584_dps_and_tier2_boundaries() -> None:
+    from server import engine
+
+    RATE_LIMITER.configure(limit_rpm=100)
+    client = TestClient(app)
+    try:
+        manifest = execute_tool("hk_rules_manifest", {})
+        assert manifest["active_statutory_cutoffs"]["cap584_dps_800k_limit"] == "2024-10-01"
+        assert "hk_deposit_protection_eval" in manifest["tools"]
+
+        # Pre- vs post-2024-10-01 boundary sweep around HK$500k and HK$800k (+/- 1 cent)
+        for eval_date, expected_limit in (("2024-09-30", 50_000_000), ("2024-10-01", 80_000_000), ("2026-12-13", 80_000_000)):
+            prev_payout = 0
+            for probe in (
+                0,
+                1,
+                expected_limit - 100,
+                expected_limit - 1,
+                expected_limit,
+                expected_limit + 1,
+                expected_limit + 100,
+            ):
+                r = execute_tool(
+                    "hk_deposit_protection_eval",
+                    {
+                        "evaluation_date": eval_date,
+                        "is_scheme_member_bank": True,
+                        "accounts": [{"balance_cents": probe, "account_kind": "savings"}],
+                    },
+                )
+                assert r["verification_tier"] == "tier3_lean4_proved"
+                assert r["statutory_limit_cents"] == expected_limit
+                assert r["protected_payout_cents"] == min(probe, expected_limit)
+                assert r["uninsured_excess_cents"] == probe - min(probe, expected_limit)
+                assert r["cap_binding"] is (probe > expected_limit)
+                assert r["protected_payout_cents"] >= prev_payout
+                prev_payout = r["protected_payout_cents"]
+                assert r["fact_provenance"][0]["file"] == "facts/cap584_dps_800k_20241001.json"
+                if eval_date >= "2024-10-01" and r["protected_payout_cents"] > 50_000_000:
+                    assert "stale_weight_warning" in r
+                else:
+                    assert "stale_weight_warning" not in r
+
+        # Time deposit 60-month vs 61-month Schedule 1 s.1(a) cliff + joint equal-share floor conservation
+        td_60 = engine.eval_deposit_protection(
+            [{"balance_cents": 10_000_001, "account_kind": "time_deposit", "term_months": 60, "joint_holders": 3}],
+            "2026-12-13",
+        )
+        assert td_60["total_eligible_cents"] == 3_333_333
+        assert td_60["excluded_deposit_cents"] == 0
+        assert td_60["total_eligible_cents"] * 3 <= 10_000_001
+
+        td_61 = engine.eval_deposit_protection(
+            [
+                {"balance_cents": 10_000_000, "account_kind": "time_deposit", "term_months": 61, "joint_holders": 1},
+                {"balance_cents": 20_000_000, "account_kind": "bearer_or_offshore", "joint_holders": 2},
+            ],
+            "2026-12-13",
+        )
+        assert td_61["total_eligible_cents"] == 0
+        assert td_61["excluded_deposit_cents"] == 20_000_000
+        assert td_61["protected_payout_cents"] == 0
+
+        # Strict REST 422 validation on malformed Cap. 584 inputs
+        bad_dps_payloads = [
+            {"evaluation_date": "2026-12-13", "accounts": []},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": 1000}] * 65},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": -1}]},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": 100.5}]},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": 1000, "joint_holders": 0}]},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": 1000, "joint_holders": 51}]},
+            {"evaluation_date": "2026-12-13", "accounts": [{"balance_cents": 1000, "account_kind": "e_wallet"}]},
+            {"evaluation_date": "2026-02-30", "accounts": [{"balance_cents": 1000}]},
+        ]
+        for bad in bad_dps_payloads:
+            resp = client.post("/v1/eval/hk_deposit_protection_eval", json=bad)
+            assert resp.status_code == 422, f"Expected 422 for bad DPS payload {bad}, got {resp.status_code}"
+    finally:
+        RATE_LIMITER.configure(limit_rpm=None)
