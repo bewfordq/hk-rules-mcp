@@ -91,7 +91,7 @@ def test_mcp_streamable_http_and_rest_lifecycle() -> None:
 
     list_resp = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tools = list_resp.json()["result"]["tools"]
-    assert len(tools) == len(TOOLS) == 6
+    assert len(tools) == len(TOOLS) and len(TOOLS) >= 7
 
     call_resp = client.post(
         "/mcp",
@@ -127,6 +127,151 @@ def test_mcp_streamable_http_and_rest_lifecycle() -> None:
     )
     assert rest_resp.status_code == 200
     assert rest_resp.json()["is_continuous_contract"] is True
+
+
+def test_cap57_sp_lsp_mpf_offset_abolition_and_tier2_boundaries() -> None:
+    RATE_LIMITER.configure(limit_rpm=200)
+    TELEMETRY.reset()
+    client = TestClient(app)
+    try:
+        # 1. Exact HK$22,500 +- 1 cent monthly wage cap boundaries (1 year post-transition)
+        for wage_cents, expected_cents in (
+            (2_249_999, 1_499_999),
+            (2_250_000, 1_500_000),
+            (2_250_001, 1_500_000),
+        ):
+            r = client.post(
+                "/v1/eval/hk_severance_lsp_eval",
+                json={
+                    "termination_date": "2026-06-01",
+                    "termination_monthly_wage_cents": wage_cents,
+                    "post_transition_years": 1,
+                },
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert body["rule_id"] == "cap57.sp_lsp.mpf_offset_abolition"
+            assert body["verification_tier"] == "tier2_boundary_swept"
+            assert body["post_transition_cents"] == expected_cents
+            assert body["total_sp_lsp_cents"] == expected_cents
+
+        # 2. Exact HK$390,000 +- 1 cent aggregate ceiling with excess deducted strictly from post-transition
+        # Pre-transition fixed at 25 yrs @ HK$22,500 = HK$375,000 (37,500,000 cents)
+        cliff_cases = [
+            # 37,500,000 + 1,499,999 = 38,999,999 (HK$390,000 - 1 cent)
+            (1, 2_249_999, 1_499_999, False, 1_499_999, 38_999_999),
+            # 37,500,000 + 1,500,000 = 39,000,000 (HK$390,000 exact)
+            (1, 2_250_000, 1_500_000, False, 1_500_000, 39_000_000),
+            # 37,500,000 + 1,500,001 = 39,000_001 (HK$390,000 + 1 cent -> 1 cent deducted from post)
+            (2, 1_125_001, 1_500_001, True, 1_500_000, 39_000_000),
+        ]
+        for post_yrs, post_wage, raw_post, cap_hit, capped_post, capped_tot in cliff_cases:
+            r = client.post(
+                "/v1/eval/hk_severance_lsp_eval",
+                json={
+                    "payment_type": "lsp",
+                    "termination_date": "2027-05-01",
+                    "pre_transition_monthly_wage_cents": 2_250_000,
+                    "termination_monthly_wage_cents": post_wage,
+                    "pre_transition_years": 25,
+                    "post_transition_years": post_yrs,
+                    "employer_mandatory_mpf_cents": 40_000_000,
+                },
+            )
+            assert r.status_code == 200
+            b = r.json()
+            assert b["raw_pre_transition_cents"] == 37_500_000
+            assert b["raw_post_transition_cents"] == raw_post
+            assert b["pre_transition_cents"] == 37_500_000
+            assert b["post_transition_cents"] == capped_post
+            assert b["cap_390k_applied"] is cap_hit
+            assert b["total_sp_lsp_cents"] == capped_tot
+            # ERMC (HK$400k) can ONLY offset the HK$375k pre-transition portion, leaving capped_post payable in cash
+            assert b["ermc_offset_cents"] == 37_500_000
+            assert b["net_employer_cash_payable_cents"] == capped_post
+            assert "stale_weight_warning" in b
+
+        # 3. ERMC vs ERVC offset isolation + incomplete-year pro-rata days
+        iso_resp = client.post(
+            "/v1/eval/hk_severance_lsp_eval",
+            json={
+                "payment_type": "sp",
+                "termination_date": "2028-11-01",
+                "pre_transition_monthly_wage_cents": 1_500_000,
+                "termination_monthly_wage_cents": 1_825_000,
+                "pre_transition_years": 2,
+                "pre_transition_days": 0,
+                "post_transition_years": 3,
+                "post_transition_days": 180,
+                "employer_mandatory_mpf_cents": 5_000_000,
+                "employer_voluntary_mpf_or_gratuity_cents": 1_500_000,
+            },
+        )
+        assert iso_resp.status_code == 200
+        iso = iso_resp.json()
+        # Pre: HK$15,000 * 2/3 * 2 = HK$20,000 (2,000,000)
+        # Post: HK$18,250 * 2/3 * 3 = 3,650,000 + (1,825,000 * 2 * 180) // 1095 = 600,000 -> 4,250,000
+        assert iso["pre_transition_cents"] == 2_000_000
+        assert iso["post_transition_cents"] == 4_250_000
+        assert iso["ermc_offset_cents"] == 2_000_000
+        assert iso["ervc_offset_cents"] == 1_500_000
+        assert iso["total_offset_cents"] == 3_500_000
+        assert iso["net_employer_cash_payable_cents"] == 2_750_000
+        assert iso["ermc_retained_by_employee_cents"] == 3_000_000
+        assert iso["fact_provenance"][0]["file"] == "facts/cap57_sp_lsp_mpf_offset_20250501.json"
+
+        # 4. Pre- vs post-2025-05-01 effective-date routing (including commencement_date derivation)
+        pre_cutoff = client.post(
+            "/v1/eval/hk_severance_lsp_eval",
+            json={
+                "commencement_date": "2020-04-30",
+                "termination_date": "2025-04-30",
+                "termination_monthly_wage_cents": 1_800_000,
+                "employer_mandatory_mpf_cents": 7_000_000,
+            },
+        )
+        assert pre_cutoff.status_code == 200
+        pc = pre_cutoff.json()
+        assert pc["pre_transition_cents"] == 6_000_000
+        assert pc["post_transition_cents"] == 0
+        assert pc["ermc_offset_cents"] == 6_000_000
+        assert pc["net_employer_cash_payable_cents"] == 0
+        assert "stale_weight_warning" not in pc
+
+        post_cutoff_straddle = client.post(
+            "/v1/eval/hk_severance_lsp_eval",
+            json={
+                "commencement_date": "2021-05-01",
+                "termination_date": "2028-05-01",
+                "pre_transition_monthly_wage_cents": 1_500_000,
+                "termination_monthly_wage_cents": 1_800_000,
+                "employer_mandatory_mpf_cents": 6_840_000,
+            },
+        )
+        assert post_cutoff_straddle.status_code == 200
+        ps = post_cutoff_straddle.json()
+        assert ps["pre_transition_cents"] == 4_000_000
+        assert ps["post_transition_cents"] == 3_600_000
+        assert ps["net_employer_cash_payable_cents"] == 3_600_000
+
+        # 5. Strict 422 rejection of malformed inputs
+        bad_payloads = [
+            {"termination_date": "2026-05-01", "termination_monthly_wage_cents": -1},
+            {"termination_date": "2026-05-01", "termination_monthly_wage_cents": 1500000.5},
+            {"termination_date": "2026-05-01", "termination_monthly_wage_cents": True},
+            {"termination_date": "2026-02-30", "termination_monthly_wage_cents": 1500000},
+            {"termination_date": "2026-05-01", "termination_monthly_wage_cents": 1500000, "payment_type": "bonus"},
+            {"termination_date": "2026-05-01", "termination_monthly_wage_cents": 1500000, "post_transition_days": 366},
+            {"termination_date": "2025-04-30", "termination_monthly_wage_cents": 1500000, "post_transition_years": 1},
+            {"commencement_date": "2027-01-01", "termination_date": "2026-05-01", "termination_monthly_wage_cents": 1500000},
+            {"commencement_date": "2025-06-01", "termination_date": "2028-06-01", "termination_monthly_wage_cents": 1500000, "pre_transition_years": 1, "pre_transition_monthly_wage_cents": 1500000},
+            {"termination_date": "2028-05-01", "termination_monthly_wage_cents": 1800000, "pre_transition_years": 4},
+        ]
+        for bad in bad_payloads:
+            bad_resp = client.post("/v1/eval/hk_severance_lsp_eval", json=bad)
+            assert bad_resp.status_code == 422, f"Expected 422 for {bad}, got {bad_resp.status_code}"
+    finally:
+        RATE_LIMITER.configure(limit_rpm=None)
 
 
 def test_pii_free_telemetry_never_leaks_payload_values(capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,0 +1,19 @@
+{
+  "dataset_id": "labour-cap57-sp-lsp-mpf-offset-abolition-20250501",
+  "source_provider": "Labour Department (Employment and Retirement Schemes Legislation (Offsetting Arrangement) (Amendment) Ordinance 2022)",
+  "upstream_url": "https://www.op.labour.gov.hk/en/",
+  "faq_url": "https://www.op.labour.gov.hk/en/faq.html",
+  "retrieved_date": "2026-12-13",
+  "transition_date": "2025-05-01",
+  "monthly_wage_cap_hkd": 22500,
+  "monthly_wage_cap_cents": 2250000,
+  "two_thirds_annual_cap_hkd": 15000,
+  "two_thirds_annual_cap_cents": 1500000,
+  "aggregate_max_sp_lsp_hkd": 390000,
+  "aggregate_max_sp_lsp_cents": 39000000,
+  "cap_390k_excess_deducted_from": "post_transition_portion",
+  "ermc_offsets_pre_transition": true,
+  "ermc_offsets_post_transition": false,
+  "ervc_and_service_gratuity_offsets_both_portions": true,
+  "retrospective": false
+}

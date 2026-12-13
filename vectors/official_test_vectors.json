@@ -110,6 +110,90 @@
       "expect": { "week_verdicts": [false, true] }
     },
     {
+      "id": "cap57_sp_lsp_faq_q6_straddle_ermc_isolation",
+      "tool": "hk_severance_lsp_eval",
+      "input": {
+        "payment_type": "lsp",
+        "termination_date": "2028-05-01",
+        "pre_transition_monthly_wage_cents": 1500000,
+        "termination_monthly_wage_cents": 1800000,
+        "pre_transition_years": 4,
+        "post_transition_years": 3,
+        "employer_mandatory_mpf_cents": 6840000
+      },
+      "expect": {
+        "pre_transition_cents": 4000000,
+        "post_transition_cents": 3600000,
+        "total_sp_lsp_cents": 7600000,
+        "cap_390k_applied": false,
+        "ermc_offset_cents": 4000000,
+        "ervc_offset_cents": 0,
+        "net_employer_cash_payable_cents": 3600000,
+        "ermc_retained_by_employee_cents": 2840000
+      }
+    },
+    {
+      "id": "cap57_sp_lsp_faq_q5_390k_cap_deducted_from_post",
+      "tool": "hk_severance_lsp_eval",
+      "input": {
+        "payment_type": "lsp",
+        "termination_date": "2035-05-01",
+        "pre_transition_monthly_wage_cents": 2250000,
+        "termination_monthly_wage_cents": 3000000,
+        "pre_transition_years": 20,
+        "post_transition_years": 10
+      },
+      "expect": {
+        "raw_pre_transition_cents": 30000000,
+        "raw_post_transition_cents": 15000000,
+        "pre_transition_cents": 30000000,
+        "post_transition_cents": 9000000,
+        "total_sp_lsp_cents": 39000000,
+        "cap_390k_applied": true
+      }
+    },
+    {
+      "id": "cap57_sp_lsp_after_1_may_2025_new_hire_zero_ermc_offset",
+      "tool": "hk_severance_lsp_eval",
+      "input": {
+        "payment_type": "sp",
+        "termination_date": "2029-05-01",
+        "termination_monthly_wage_cents": 2250000,
+        "pre_transition_years": 0,
+        "post_transition_years": 4,
+        "employer_mandatory_mpf_cents": 5000000
+      },
+      "expect": {
+        "pre_transition_cents": 0,
+        "post_transition_cents": 6000000,
+        "total_sp_lsp_cents": 6000000,
+        "ermc_offset_cents": 0,
+        "net_employer_cash_payable_cents": 6000000,
+        "ermc_retained_by_employee_cents": 5000000
+      }
+    },
+    {
+      "id": "cap57_sp_lsp_faq_q10_wage_cap_22500_and_ervc_offset",
+      "tool": "hk_severance_lsp_eval",
+      "input": {
+        "payment_type": "lsp",
+        "termination_date": "2031-05-01",
+        "termination_monthly_wage_cents": 3200000,
+        "pre_transition_years": 0,
+        "post_transition_years": 6,
+        "employer_mandatory_mpf_cents": 10800000,
+        "employer_voluntary_mpf_or_gratuity_cents": 1200000
+      },
+      "expect": {
+        "total_sp_lsp_cents": 9000000,
+        "ermc_offset_cents": 0,
+        "ervc_offset_cents": 1200000,
+        "total_offset_cents": 1200000,
+        "net_employer_cash_payable_cents": 7800000,
+        "ermc_retained_by_employee_cents": 10800000
+      }
+    },
+    {
       "id": "ird_salaries_tax_600k_single",
       "tool": "hk_tax_eval",
       "input": {

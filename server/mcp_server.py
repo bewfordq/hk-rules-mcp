@@ -148,6 +148,76 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "hk_severance_lsp_eval",
+        "description": (
+            "Deterministic Hong Kong Cap. 57 Severance Payment (SP) & Long Service Payment (LSP) calculator "
+            "implementing the 1 May 2025 MPF offsetting abolition two-tranche regime. Enforces the HK$22,500 "
+            "monthly wage cap (HK$15,000/year two-thirds ceiling), HK$390,000 aggregate cap with excess deducted "
+            "from the post-transition portion, and strict ERMC (pre-transition only) vs ERVC/gratuity offset isolation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "payment_type": {
+                    "type": "string",
+                    "enum": ["sp", "lsp"],
+                    "description": "Cap. 57 entitlement category: Severance Payment ('sp') or Long Service Payment ('lsp').",
+                },
+                "termination_date": {
+                    "type": "string",
+                    "description": "Employment termination date in YYYY-MM-DD (routes pre- vs post-2025-05-01 regimes).",
+                },
+                "commencement_date": {
+                    "type": "string",
+                    "description": "Optional commencement date in YYYY-MM-DD (derives pre/post service when explicit years/days omitted).",
+                },
+                "pre_transition_monthly_wage_cents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Last full month's wages (or 12-month average) immediately preceding 2025-05-01 in HK cents (capped at HK$22,500 = 2250000).",
+                },
+                "termination_monthly_wage_cents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Last full month's wages (or 12-month average) immediately preceding termination in HK cents (capped at HK$22,500 = 2250000).",
+                },
+                "pre_transition_years": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Complete reckonable years of service before 2025-05-01.",
+                },
+                "pre_transition_days": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 365,
+                    "description": "Incomplete-year pro-rata days of service before 2025-05-01 (0..365).",
+                },
+                "post_transition_years": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Complete reckonable years of service on or after 2025-05-01.",
+                },
+                "post_transition_days": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 365,
+                    "description": "Incomplete-year pro-rata days of service on or after 2025-05-01 (0..365).",
+                },
+                "employer_mandatory_mpf_cents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Accrued benefits from employer's mandatory MPF contributions (ERMC) in HK cents (offsets pre-transition portion only).",
+                },
+                "employer_voluntary_mpf_or_gratuity_cents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Accrued benefits from employer's voluntary MPF contributions (ERVC) or years-of-service gratuities in HK cents (offsets both portions).",
+                },
+            },
+            "required": ["termination_date", "termination_monthly_wage_cents"],
+        },
+    },
+    {
         "name": "hk_tax_eval",
         "description": (
             "Deterministic Hong Kong 2025/26 & 2026/27 Salaries Tax and Corporate Profits Tax calculator "
@@ -583,6 +653,53 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         res["fact_provenance"] = [fact_pin_for("facts/cap57_continuous_468_20260118.json")]
         return res
 
+    if name == "hk_severance_lsp_eval":
+        payment_type = _req_enum(arguments, "payment_type", ("sp", "lsp"), default="sp")
+        term_date = _req_iso_date(arguments.get("termination_date"), "termination_date").isoformat()
+        raw_comm = arguments.get("commencement_date")
+        comm_date = (
+            _req_iso_date(raw_comm, "commencement_date").isoformat()
+            if raw_comm is not None
+            else None
+        )
+        term_wage = _req_int(arguments, "termination_monthly_wage_cents", min_val=0)
+        pre_wage = (
+            _req_int(arguments, "pre_transition_monthly_wage_cents", min_val=0)
+            if arguments.get("pre_transition_monthly_wage_cents") is not None
+            else None
+        )
+        service_keys = (
+            "pre_transition_years",
+            "pre_transition_days",
+            "post_transition_years",
+            "post_transition_days",
+        )
+        has_explicit_service = any(arguments.get(k) is not None for k in service_keys)
+        if has_explicit_service or comm_date is None:
+            pre_years: int | None = _req_int(arguments, "pre_transition_years", default=0, min_val=0, max_val=100)
+            pre_days: int | None = _req_int(arguments, "pre_transition_days", default=0, min_val=0, max_val=365)
+            post_years: int | None = _req_int(arguments, "post_transition_years", default=0, min_val=0, max_val=100)
+            post_days: int | None = _req_int(arguments, "post_transition_days", default=0, min_val=0, max_val=365)
+        else:
+            pre_years = pre_days = post_years = post_days = None
+        ermc = _req_int(arguments, "employer_mandatory_mpf_cents", default=0, min_val=0)
+        ervc = _req_int(arguments, "employer_voluntary_mpf_or_gratuity_cents", default=0, min_val=0)
+        res = engine.eval_severance_lsp(
+            termination_date=term_date,
+            termination_monthly_wage_cents=term_wage,
+            pre_transition_monthly_wage_cents=pre_wage,
+            pre_transition_years=pre_years,
+            pre_transition_days=pre_days,
+            post_transition_years=post_years,
+            post_transition_days=post_days,
+            employer_mandatory_mpf_cents=ermc,
+            employer_voluntary_mpf_or_gratuity_cents=ervc,
+            commencement_date=comm_date,
+            payment_type=payment_type,
+        )
+        res["fact_provenance"] = [fact_pin_for("facts/cap57_sp_lsp_mpf_offset_20250501.json")]
+        return res
+
     if name == "hk_tax_eval":
         tax_type = _req_enum(arguments, "tax_type", ("salaries", "profits_corp"))
         kind = "salaries" if tax_type == "salaries" else "profits"
@@ -728,6 +845,7 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 "tier3_lean4_proved",
             ],
             "active_statutory_cutoffs": {
+                "cap57_mpf_offset_abolition": "2025-05-01",
                 "cap57_continuous_contract_468": "2026-01-18",
                 "cap117_stamp_duty_budget_2026": "2026-02-26",
                 "immd_qmas_12_criteria_gpt": "2024-11-01",

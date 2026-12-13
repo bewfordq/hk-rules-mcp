@@ -292,6 +292,195 @@ def eval_emp468(weekly_records: list[dict[str, Any]], prior_weeks: int = 0) -> d
     }
 
 
+SP_LSP_TRANSITION_DATE_KEY = 20250501
+SP_LSP_MONTHLY_WAGE_CAP_CENTS = 2_250_000
+SP_LSP_MAX_TOTAL_CENTS = 39_000_000
+SP_LSP_DAYS_PER_YEAR = 365
+
+
+def _anniversary_date(start: dt.date, years_to_add: int) -> dt.date:
+    target_year = start.year + years_to_add
+    is_leap = target_year % 4 == 0 and (target_year % 100 != 0 or target_year % 400 == 0)
+    if start.month == 2 and start.day == 29 and not is_leap:
+        return dt.date(target_year, 2, 28)
+    return dt.date(target_year, start.month, start.day)
+
+
+def _split_service_years_days(start: dt.date, end: dt.date) -> tuple[int, int]:
+    if end <= start:
+        return (0, 0)
+    years = end.year - start.year
+    anniv = _anniversary_date(start, years)
+    if anniv > end:
+        years -= 1
+        anniv = _anniversary_date(start, years)
+    rem_days = min((end - anniv).days, SP_LSP_DAYS_PER_YEAR)
+    return (years, rem_days)
+
+
+def _tranche_sp_lsp_cents(monthly_wage_cents: int, years: int, days: int) -> int:
+    capped_wage = (
+        monthly_wage_cents
+        if monthly_wage_cents <= SP_LSP_MONTHLY_WAGE_CAP_CENTS
+        else SP_LSP_MONTHLY_WAGE_CAP_CENTS
+    )
+    whole_years_cents = (capped_wage * 2 * years) // 3
+    pro_rata_days_cents = (capped_wage * 2 * days) // (3 * SP_LSP_DAYS_PER_YEAR)
+    return whole_years_cents + pro_rata_days_cents
+
+
+def eval_severance_lsp(
+    *,
+    termination_date: str,
+    termination_monthly_wage_cents: int,
+    pre_transition_monthly_wage_cents: int | None = None,
+    pre_transition_years: int | None = None,
+    pre_transition_days: int | None = None,
+    post_transition_years: int | None = None,
+    post_transition_days: int | None = None,
+    employer_mandatory_mpf_cents: int = 0,
+    employer_voluntary_mpf_or_gratuity_cents: int = 0,
+    commencement_date: str | None = None,
+    payment_type: str = "sp",
+) -> dict[str, Any]:
+    if payment_type not in ("sp", "lsp"):
+        raise ValueError(f"Unsupported payment_type: {payment_type!r}")
+    term_key, term_iso = parse_ymd_key(termination_date)
+    term_dt = dt.date.fromisoformat(term_iso)
+
+    comm_key: int | None = None
+    comm_iso: str | None = None
+    comm_dt: dt.date | None = None
+    if commencement_date is not None:
+        comm_key, comm_iso = parse_ymd_key(commencement_date)
+        comm_dt = dt.date.fromisoformat(comm_iso)
+        if comm_key > term_key:
+            raise ValueError("commencement_date cannot be after termination_date.")
+
+    if (
+        termination_monthly_wage_cents < 0
+        or employer_mandatory_mpf_cents < 0
+        or employer_voluntary_mpf_or_gratuity_cents < 0
+    ):
+        raise ValueError("Wage and MPF/gratuity amounts must be non-negative.")
+    if pre_transition_monthly_wage_cents is not None and pre_transition_monthly_wage_cents < 0:
+        raise ValueError("pre_transition_monthly_wage_cents must be non-negative.")
+
+    if (
+        comm_dt is not None
+        and pre_transition_years is None
+        and pre_transition_days is None
+        and post_transition_years is None
+        and post_transition_days is None
+    ):
+        transition_dt = dt.date(2025, 5, 1)
+        if term_key < SP_LSP_TRANSITION_DATE_KEY:
+            pre_y, pre_d = _split_service_years_days(comm_dt, term_dt)
+            post_y, post_d = 0, 0
+        elif comm_key is not None and comm_key >= SP_LSP_TRANSITION_DATE_KEY:
+            pre_y, pre_d = 0, 0
+            post_y, post_d = _split_service_years_days(comm_dt, term_dt)
+        else:
+            pre_y, pre_d = _split_service_years_days(comm_dt, transition_dt)
+            post_y, post_d = _split_service_years_days(transition_dt, term_dt)
+    else:
+        pre_y = 0 if pre_transition_years is None else pre_transition_years
+        pre_d = 0 if pre_transition_days is None else pre_transition_days
+        post_y = 0 if post_transition_years is None else post_transition_years
+        post_d = 0 if post_transition_days is None else post_transition_days
+
+    if pre_y < 0 or post_y < 0:
+        raise ValueError("Service years must be non-negative.")
+    if not (0 <= pre_d <= SP_LSP_DAYS_PER_YEAR) or not (0 <= post_d <= SP_LSP_DAYS_PER_YEAR):
+        raise ValueError("Incomplete-year pro-rata days must be in 0..365.")
+    if term_key < SP_LSP_TRANSITION_DATE_KEY and (post_y > 0 or post_d > 0):
+        raise ValueError("post_transition service must be 0 when termination_date < 2025-05-01.")
+    if comm_key is not None and comm_key >= SP_LSP_TRANSITION_DATE_KEY and (pre_y > 0 or pre_d > 0):
+        raise ValueError("pre_transition service must be 0 when commencement_date >= 2025-05-01.")
+
+    if term_key < SP_LSP_TRANSITION_DATE_KEY:
+        eff_pre_wage = (
+            termination_monthly_wage_cents
+            if pre_transition_monthly_wage_cents is None
+            else pre_transition_monthly_wage_cents
+        )
+        raw_pre_cents = _tranche_sp_lsp_cents(eff_pre_wage, pre_y, pre_d)
+        raw_post_cents = 0
+        regime = "Cap. 57 SP/LSP Pre-1 May 2025 Full MPF-Offset Regime (termination < 2025-05-01)"
+    elif pre_y == 0 and pre_d == 0:
+        raw_pre_cents = 0
+        raw_post_cents = _tranche_sp_lsp_cents(termination_monthly_wage_cents, post_y, post_d)
+        regime = (
+            "Cap. 57 SP/LSP Post-1 May 2025 MPF-Offset Abolition "
+            "(post-transition tranche only; 0 ERMC offset)"
+        )
+    else:
+        if pre_transition_monthly_wage_cents is None:
+            raise ValueError(
+                "pre_transition_monthly_wage_cents is required for pre-2025-05-01 service "
+                "when termination_date >= 2025-05-01."
+            )
+        raw_pre_cents = _tranche_sp_lsp_cents(pre_transition_monthly_wage_cents, pre_y, pre_d)
+        raw_post_cents = _tranche_sp_lsp_cents(termination_monthly_wage_cents, post_y, post_d)
+        regime = (
+            "Cap. 57 SP/LSP Post-1 May 2025 MPF-Offset Abolition "
+            "(two-tranche straddle; HK$390,000 excess deducted from post-transition)"
+        )
+
+    cap_390k_applied = (raw_pre_cents + raw_post_cents) > SP_LSP_MAX_TOTAL_CENTS
+    pre_capped_cents = min(raw_pre_cents, SP_LSP_MAX_TOTAL_CENTS)
+    post_capped_cents = min(raw_post_cents, SP_LSP_MAX_TOTAL_CENTS - pre_capped_cents)
+    total_sp_lsp_cents = pre_capped_cents + post_capped_cents
+
+    ermc_offset_cents = min(pre_capped_cents, employer_mandatory_mpf_cents)
+    ervc_offset_cents = min(
+        total_sp_lsp_cents - ermc_offset_cents,
+        employer_voluntary_mpf_or_gratuity_cents,
+    )
+    total_offset_cents = ermc_offset_cents + ervc_offset_cents
+    net_employer_cash_payable_cents = total_sp_lsp_cents - total_offset_cents
+    ermc_retained_by_employee_cents = employer_mandatory_mpf_cents - ermc_offset_cents
+
+    res: dict[str, Any] = {
+        "ok": True,
+        "rule_id": "cap57.sp_lsp.mpf_offset_abolition",
+        "verification_tier": "tier2_boundary_swept",
+        "regime_applied": regime,
+        "payment_type": payment_type,
+        "termination_date": term_iso,
+        "pre_transition_years": pre_y,
+        "pre_transition_days": pre_d,
+        "post_transition_years": post_y,
+        "post_transition_days": post_d,
+        "raw_pre_transition_cents": raw_pre_cents,
+        "raw_post_transition_cents": raw_post_cents,
+        "pre_transition_cents": pre_capped_cents,
+        "post_transition_cents": post_capped_cents,
+        "total_sp_lsp_cents": total_sp_lsp_cents,
+        "total_sp_lsp_hkd": format_hkd(total_sp_lsp_cents),
+        "cap_390k_applied": cap_390k_applied,
+        "ermc_offset_cents": ermc_offset_cents,
+        "ervc_offset_cents": ervc_offset_cents,
+        "total_offset_cents": total_offset_cents,
+        "net_employer_cash_payable_cents": net_employer_cash_payable_cents,
+        "net_employer_cash_payable_hkd": format_hkd(net_employer_cash_payable_cents),
+        "ermc_retained_by_employee_cents": ermc_retained_by_employee_cents,
+    }
+    if comm_iso is not None:
+        res["commencement_date"] = comm_iso
+
+    if post_capped_cents > 0 and employer_mandatory_mpf_cents > ermc_offset_cents:
+        wrongly_offset_cents = min(post_capped_cents, employer_mandatory_mpf_cents - ermc_offset_cents)
+        w_dollars, w_rem = divmod(wrongly_offset_cents, 100)
+        w_hkd = f"HK${w_dollars:,}" if w_rem == 0 else f"HK${w_dollars:,}.{w_rem:02d}"
+        res["stale_weight_warning"] = (
+            f"1 May 2025 MPF-offset abolition prohibits offsetting post-transition SP/LSP with ERMC: "
+            f"{w_hkd} of employer mandatory MPF contributions would have been wrongly offset "
+            "under pre-2025-05-01 rules and must instead be retained in the employee's MPF account."
+        )
+    return res
+
+
 def eval_tax(
     kind: str,
     gross: int,

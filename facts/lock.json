@@ -23,6 +23,13 @@
       "bytes": 466
     },
     {
+      "file": "facts/cap57_sp_lsp_mpf_offset_20250501.json",
+      "upstream_url": "https://www.op.labour.gov.hk/en/",
+      "retrieved_date": "2026-12-13",
+      "sha256": "8144fcae2dac0d8ae538ccffc8aaf149f113cd86b4fbfaac2826809e3d4ab7ba",
+      "bytes": 851
+    },
+    {
       "file": "facts/cap622_nar1_fees.json",
       "upstream_url": "https://www.cr.gov.hk/en/forms/specified-forms/details.htm",
       "retrieved_date": "2026-12-13",
