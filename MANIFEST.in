@@ -1,0 +1,16 @@
+include LICENSE
+include README.md
+include pyproject.toml
+include setup.py
+include server.json
+recursive-include facts *.json
+prune .cache
+prune .github
+prune .lake
+prune HKRules
+prune benchmarks
+prune docs
+prune scripts
+prune tests
+prune vectors
+global-exclude __pycache__ *.py[cod]

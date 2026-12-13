@@ -1,0 +1,193 @@
+name: Release PyPI & Official MCP Registry
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MCP_PUBLISHER_VERSION: v1.8.26
+  MCP_PUBLISHER_LINUX_AMD64_SHA256: 0236fbded8db89b856ac1497158895350e29343e57d6106647ee30cd570af2e6
+
+jobs:
+  build-and-verify:
+    name: Build, Verify & Isolated Wheel Smoke Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check_version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dev and packaging dependencies
+        run: |
+          pip install -e ".[dev]" build==1.2.2.post1 twine==6.1.0
+
+      - name: Verify tag matches pyproject.toml, server/__init__.py, and server.json
+        id: check_version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, re
+          from pathlib import Path
+          import server
+
+          pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.MULTILINE)
+          assert m, "Missing version in pyproject.toml"
+          ver = m.group(1)
+          server_doc = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          assert server.__version__ == ver, f"server.__version__={server.__version__} != {ver}"
+          assert server_doc["version"] == ver, f"server.json version={server_doc['version']} != {ver}"
+          assert server_doc["packages"][0]["version"] == ver, "packages[0].version mismatch"
+
+          if os.environ.get("REF_TYPE") == "tag":
+              ref_name = os.environ.get("REF_NAME", "")
+              assert ref_name == f"v{ver}", f"Git tag {ref_name!r} must equal 'v{ver}'"
+
+          gh_out = Path(os.environ["GITHUB_OUTPUT"])
+          with gh_out.open("a", encoding="utf-8") as fh:
+              fh.write(f"version={ver}\n")
+          print(f"Verified release version parity: v{ver}")
+          EOF
+
+      - name: Run full Python & Registry verification gates
+        run: bash scripts/check.sh --fast
+
+      - name: Build sdist and wheel distributions
+        run: |
+          rm -rf build dist
+          python3 -m build --sdist --wheel --outdir dist
+          twine check --strict dist/*
+
+      - name: Smoke-test installed wheel in an isolated outside-repo virtualenv
+        run: |
+          WHEEL_PATH="$(ls dist/*.whl)"
+          python3 -m venv /tmp/hk-rules-wheel-venv
+          /tmp/hk-rules-wheel-venv/bin/pip install --no-cache-dir "$WHEEL_PATH"
+          cd /tmp
+          VER_OUT="$(/tmp/hk-rules-wheel-venv/bin/hk-rules-mcp --version)"
+          echo "$VER_OUT"
+          test "$VER_OUT" = "hk-rules-mcp ${{ steps.check_version.outputs.version }}"
+          printf '%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hk_deadline_penalty_eval","arguments":{"regime":"cap622_nar1","anchor_date":"2026-11-13","submission_date":"2026-12-28","company_category":"private"}}}' \
+            | /tmp/hk-rules-wheel-venv/bin/hk-rules-mcp \
+            | python3 -c 'import json, sys; lines = [json.loads(x) for x in sys.stdin.read().strip().splitlines()]; assert len(lines) == 2 and lines[1]["result"]["structuredContent"]["fee_cents"] == 10500'
+
+      - name: Upload verified sdist and wheel artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC Trusted Publishing)
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/hk-rules-mcp
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download verified distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          print-hash: true
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry (GitHub OIDC)
+    needs:
+      - build-and-verify
+      - publish-pypi
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wait for PyPI metadata propagation before Registry verification
+        env:
+          PKG_VERSION: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          for attempt in $(seq 1 12); do
+            if curl -fsSL "https://pypi.org/pypi/hk-rules-mcp/${PKG_VERSION}/json" | grep -q "io.github.DUCKJAIII/hk-rules-mcp"; then
+              echo "PyPI release v${PKG_VERSION} with mcp-name marker is live."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for PyPI JSON metadata propagation" >&2
+          exit 1
+
+      - name: Download and SHA-256 verify pinned mcp-publisher CLI
+        run: |
+          TARBALL="$(mktemp)"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o "$TARBALL"
+          echo "${MCP_PUBLISHER_LINUX_AMD64_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar -xzf "$TARBALL" mcp-publisher
+          rm -f "$TARBALL"
+          chmod +x ./mcp-publisher
+
+      - name: Validate and publish server.json via GitHub OIDC
+        run: |
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+
+  github-release:
+    name: Create GitHub Release
+    needs:
+      - build-and-verify
+      - publish-pypi
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download verified distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Create GitHub Release with wheel and sdist assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* --clobber
+          else
+            gh release create "$TAG_NAME" dist/* --verify-tag --generate-notes
+          fi

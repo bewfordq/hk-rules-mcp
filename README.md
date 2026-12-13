@@ -80,18 +80,20 @@ Zero-install remote Streamable HTTP (`asia-east2` Hong Kong):
 }
 ```
 
-Or run locally over `stdio` (zero network calls):
+Or run locally over `stdio` in one line via `uvx` (zero network calls at runtime, SHA-256 government facts bundled in the wheel):
 
 ```json
 {
   "mcpServers": {
     "hk-rules": {
-      "command": "python3",
-      "args": ["-m", "server.mcp_server", "--stdio"]
+      "command": "uvx",
+      "args": ["hk-rules-mcp"]
     }
   }
 }
 ```
+
+From a local source checkout (`pip install -e .`), `hk-rules-mcp` (default `stdio`), `hk-rules-mcp --http`, and `python3 -m server.mcp_server --stdio` are all supported.
 
 ### 4. Zero-Burn Cloud Run (`asia-east2` Hong Kong) + GitHub Actions OIDC + Official MCP Registry
 
@@ -104,12 +106,12 @@ GCP_PROJECT_ID="<your-gcp-project-id>" ./scripts/setup_gcp_hk.sh
 # Manual deploy (builds & pushes directly to asia-east2 Artifact Registry)
 GCP_PROJECT_ID="<your-gcp-project-id>" ./scripts/deploy_cloudrun_hk.sh --stamp
 
-# Publish to Official MCP Registry
+# Validate & publish to Official MCP Registry manually (or push a v* tag for OIDC CI release)
 mcp-publisher login github
 mcp-publisher validate && mcp-publisher publish
 ```
 
-Once `GCP_PROJECT_ID`, `GCP_WIF_PROVIDER`, and `GCP_DEPLOY_SA` are set as GitHub repository variables, `.github/workflows/deploy-cloudrun-hk.yml` builds and deploys automatically to `asia-east2` on merges to `main`.
+Once `GCP_PROJECT_ID`, `GCP_WIF_PROVIDER`, and `GCP_DEPLOY_SA` are set as GitHub repository variables, `.github/workflows/deploy-cloudrun-hk.yml` builds and deploys automatically to `asia-east2` on merges to `main`. Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) triggers `.github/workflows/release.yml` to verify version parity, smoke-test the isolated wheel, publish to **PyPI** via OIDC Trusted Publishing (`environment: pypi`), register both `uvx` and `streamable-http` endpoints in the **Official MCP Registry** via GitHub OIDC, and create the **GitHub Release**.
 
 ### 5. Free Static Hosting via GitHub Pages (`docs/`)
 
@@ -122,3 +124,5 @@ We welcome volunteer open-source statutory rule and Lean 4 proof PRs under the M
 ## License
 
 MIT
+
+<!-- mcp-name: io.github.DUCKJAIII/hk-rules-mcp -->

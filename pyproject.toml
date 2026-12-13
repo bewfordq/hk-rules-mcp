@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=68.0", "wheel>=0.41.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,6 +9,31 @@ description = "Proof-carrying Hong Kong statutory rules and live government fact
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
+authors = [
+  { name = "DUCKJAIII" },
+]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "hong-kong",
+  "lean4",
+  "legaltech",
+  "stamp-duty",
+  "tax",
+  "ordinance",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
   "fastapi>=0.110.0",
   "pydantic>=2.5.0",
@@ -21,5 +46,18 @@ dev = [
   "httpx>=0.26.0",
 ]
 
+[project.scripts]
+hk-rules-mcp = "server.mcp_server:cli_main"
+
+[project.urls]
+Homepage = "https://duckjaiii.github.io/hk-rules-mcp/"
+Documentation = "https://duckjaiii.github.io/hk-rules-mcp/"
+Repository = "https://github.com/DUCKJAIII/hk-rules-mcp"
+Issues = "https://github.com/DUCKJAIII/hk-rules-mcp/issues"
+"LLM Index" = "https://duckjaiii.github.io/hk-rules-mcp/llms.txt"
+
 [tool.setuptools.packages.find]
 include = ["server*"]
+
+[tool.setuptools.package-data]
+server = ["_data/*.json", "_data/facts/*.json"]

@@ -27,16 +27,22 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from server import engine
+from server import __version__, engine
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-FACTS_DIR = REPO_ROOT / "facts"
+PACKAGE_DIR = Path(__file__).resolve().parent
+BUNDLED_DATA_DIR = PACKAGE_DIR / "_data"
+REPO_ROOT = PACKAGE_DIR.parent
+FACTS_DIR = REPO_ROOT / "facts" if (REPO_ROOT / "facts" / "lock.json").is_file() else BUNDLED_DATA_DIR / "facts"
 LOCK_PATH = FACTS_DIR / "lock.json"
 HOLIDAYS_PATH = FACTS_DIR / "hk_public_holidays.json"
-SERVER_JSON_PATH = REPO_ROOT / "server.json"
+SERVER_JSON_PATH = (
+    REPO_ROOT / "server.json"
+    if (REPO_ROOT / "server.json").is_file()
+    else BUNDLED_DATA_DIR / "server.json"
+)
 
 PROTOCOL_VERSION = "2025-03-26"
-SERVER_INFO = {"name": "hk-rules-mcp", "version": "0.1.0"}
+SERVER_INFO = {"name": "hk-rules-mcp", "version": __version__}
 UNKNOWN_SLUG_RE = re.compile(r"^hk_[a-z0-9_]{2,40}$")
 HOST_HEADER_RE = re.compile(r"^[A-Za-z0-9.-]+(?::\d{1,5})?$")
 MAX_JSONRPC_BATCH = 20
@@ -721,7 +727,7 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         hols = load_holidays()
         return {
             "ok": True,
-            "server": {"name": "hk-rules-mcp", "version": "0.1.0", "runtime": "pure-python-int-cents", "lean_oracle": "4.36.0"},
+            "server": {"name": "hk-rules-mcp", "version": __version__, "runtime": "pure-python-int-cents", "lean_oracle": "4.36.0"},
             "verification_tiers_supported": [
                 "tier1_official_vectors",
                 "tier2_boundary_swept",
@@ -879,7 +885,7 @@ def handle_jsonrpc_message(msg: Any, *, transport: str = "http_mcp") -> dict[str
 
 app = FastAPI(
     title="hk-rules-mcp",
-    version="0.1.0",
+    version=__version__,
     description="Proof-Carrying Hong Kong Statutory Rules & Live DATA.GOV.HK Fact Bridge (Lean 4 + MCP)",
     docs_url=None,
     redoc_url=None,
@@ -1095,26 +1101,52 @@ def run_stdio() -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, default_stdio: bool = False) -> int:
     default_port = int(os.environ.get("PORT", "8080"))
-    parser = argparse.ArgumentParser(description="Run hk-rules-mcp in stdio or HTTP mode.")
-    parser.add_argument("--stdio", action="store_true", help="Run MCP JSON-RPC over stdin/stdout.")
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=default_port)
-    args = parser.parse_args()
-    if args.stdio:
+    parser = argparse.ArgumentParser(
+        prog="hk-rules-mcp",
+        description="Run hk-rules-mcp in MCP stdio or Streamable HTTP/REST mode.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"hk-rules-mcp {SERVER_INFO['version']}",
+    )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Run MCP JSON-RPC over stdin/stdout (default for hk-rules-mcp CLI).",
+    )
+    mode_group.add_argument(
+        "--http",
+        action="store_true",
+        help="Run FastAPI/Uvicorn Streamable HTTP & REST server.",
+    )
+    parser.add_argument("--host", default=None, help="HTTP bind address (default: 0.0.0.0).")
+    parser.add_argument("--port", type=int, default=None, help="HTTP bind port (default: $PORT or 8080).")
+    args = parser.parse_args(argv)
+
+    use_http = bool(args.http or args.host is not None or args.port is not None)
+    if args.stdio or (default_stdio and not use_http):
         return run_stdio()
+
     import uvicorn
 
     uvicorn.run(
         app,
-        host=args.host,
-        port=args.port,
+        host=args.host or "0.0.0.0",
+        port=args.port if args.port is not None else default_port,
         server_header=False,
         limit_concurrency=80,
         timeout_keep_alive=5,
     )
     return 0
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    """Console script entrypoint (`uvx hk-rules-mcp`), defaulting to MCP stdio transport."""
+    return main(argv, default_stdio=True)
 
 
 if __name__ == "__main__":
